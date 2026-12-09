@@ -3,4 +3,6 @@
     <string name="app_name">Prime Auto Print</string>
     <string name="notification_channel_name">Prime Auto Print</string>
     <string name="notification_channel_desc">メール監視が動いていることを表示します</string>
+    <string name="a11y_desc">Rocket Now の注文画面を読み取り、新しい注文を店のプリンターで自動印刷します。読み取るのは Rocket Now アプリの画面だけです。</string>
+    <string name="a11y_label">Prime Auto Print (Rocket Now 印刷)</string>
 </resources>
