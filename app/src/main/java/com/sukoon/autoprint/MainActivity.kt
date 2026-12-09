@@ -45,6 +45,7 @@ class MainActivity : AppCompatActivity() {
         binding.btnStop.setOnClickListener { stopMonitoring() }
         binding.btnTestPrint.setOnClickListener { testPrint() }
         binding.btnDiagnose.setOnClickListener { runDiagnose() }
+        setupDelivery()
 
         updateStatusLabel()
     }
@@ -319,6 +320,74 @@ class MainActivity : AppCompatActivity() {
         binding.textStatus.text = if (enabled) "状態: 監視中 · トリガー${count}件 · プリンター${printerCount}台" else "状態: 停止中"
         val dotColor = if (enabled) "#43A047" else "#E53935" // green = monitoring, red = stopped
         ImageViewCompat.setImageTintList(binding.statusDot, ColorStateList.valueOf(android.graphics.Color.parseColor(dotColor)))
+    }
+
+    // ── delivery apps (出前館 / Rocket Now) ──────────────────────────────
+
+    private fun setupDelivery() {
+        val p = Prefs.get(this)
+        binding.switchPassprnt.isChecked = DeliveryLog.passprntOn(this)
+        binding.switchRocket.isChecked = DeliveryLog.rocketOn(this)
+        binding.switchPassprnt.setOnCheckedChangeListener { _, on -> p.edit().putBoolean(DeliveryLog.KEY_PASSPRNT_ON, on).apply() }
+        binding.switchRocket.setOnCheckedChangeListener { _, on -> p.edit().putBoolean(DeliveryLog.KEY_ROCKET_ON, on).apply() }
+        binding.btnA11y.setOnClickListener {
+            AlertDialog.Builder(this)
+                .setTitle("Rocket Now 読み取り")
+                .setMessage("次の画面で「インストール済みアプリ」→「Prime Auto Print (Rocket Now 印刷)」をONにしてください。\n\nこのアプリが読むのは Rocket Now アプリの画面だけで、注文の印刷にだけ使います。")
+                .setPositiveButton("設定を開く") { _, _ ->
+                    try { startActivity(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)) } catch (_: Exception) {}
+                }
+                .setNegativeButton("キャンセル", null).show()
+        }
+        binding.btnRocketDump.setOnClickListener {
+            val dump = p.getString(DeliveryLog.KEY_ROCKET_DUMP, "") ?: ""
+            val order = RocketNowReader.parse(dump.split("\n").drop(1))
+            val msg = if (dump.isBlank()) "まだ Rocket Now の画面を読んでいません。読み取りをONにして、Rocket Now で注文を開いてください。"
+                else (order?.let { "▼ 印刷される内容\n" + it.ticket() } ?: "▼ この画面は注文として読めませんでした\n") + "\n▼ 読み取った画面の文字\n" + dump
+            val b = AlertDialog.Builder(this).setTitle("Rocket Now 読み取り結果").setMessage(msg).setNegativeButton("閉じる", null)
+            if (order != null) b.setPositiveButton("テスト印刷") { _, _ ->
+                CoroutineScope(Dispatchers.IO).launch {
+                    val r = DeliveryLog.printTextAll(this@MainActivity, order.ticket())
+                    DeliveryLog.add(this@MainActivity, "Rocket Now #${order.code}: テスト印刷 ($r)")
+                    withContext(Dispatchers.Main) { toast("印刷: $r"); renderDelivery() }
+                }
+            }
+            b.show()
+        }
+        binding.btnPassprntTest.setOnClickListener {
+            val html = "<html><body style='font-family:sans-serif;margin:0'><h2 style='text-align:center'>出前館 テスト</h2>" +
+                "<p>注文番号 TEST-001</p><hr><p>チーズナン ×1 ¥500<br>チキンカレー ×1 ¥1,100</p><hr>" +
+                "<p style='font-size:22px'><b>合計 ¥1,600</b></p><p>PassPRNT 代わりの印刷テストです</p></body></html>"
+            val u = android.net.Uri.Builder().scheme("starpassprnt").authority("v1").path("/print/nopreview")
+                .appendQueryParameter("html", html).appendQueryParameter("size", "576").build()
+            try { startActivity(Intent(Intent.ACTION_VIEW, u)) } catch (e: Exception) { toast("起動できません: ${e.message}") }
+        }
+        renderDelivery()
+    }
+
+    private fun a11yOn(): Boolean {
+        val s = android.provider.Settings.Secure.getString(contentResolver, android.provider.Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES) ?: ""
+        return s.contains(packageName + "/") && s.contains("RocketNowReader")
+    }
+
+    private fun passprntOwner(): String? {
+        val i = Intent(Intent.ACTION_VIEW, android.net.Uri.parse("starpassprnt://v1/print/nopreview?html=x"))
+        val list = packageManager.queryIntentActivities(i, 0).map { it.activityInfo.packageName }.filter { it != packageName }
+        return list.firstOrNull()
+    }
+
+    private fun renderDelivery() {
+        val other = passprntOwner()
+        val a = if (a11yOn()) "Rocket Now 読み取り: ON ✓" else "Rocket Now 読み取り: OFF（下のボタンでONにしてください）"
+        val pp = if (other != null) "\n⚠ 他のPassPRNTアプリ($other)が入っています。出前館がそちらを使う場合はアンインストールしてください。" else ""
+        binding.textA11y.text = a + pp
+        val log = DeliveryLog.text(this)
+        binding.textDeliveryLog.text = if (log.isBlank()) "印刷履歴: まだありません" else "印刷履歴:\n$log"
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (::binding.isInitialized) renderDelivery()
     }
 
     private fun toast(msg: String) = Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()

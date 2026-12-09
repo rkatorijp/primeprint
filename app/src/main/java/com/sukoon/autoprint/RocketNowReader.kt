@@ -1,0 +1,154 @@
+package com.sukoon.autoprint
+
+import android.accessibilityservice.AccessibilityService
+import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
+import java.util.Calendar
+import kotlin.concurrent.thread
+
+/**
+ * Reads the Rocket Now store app's order screen (with the staff's permission, through Android's
+ * accessibility setting) and prints each new order once on the shop's LAN printers.
+ *
+ * The order screen shows lines like:
+ *   0JMPF7 · Order time : 01:13 PM · [カトラリーX] · Menu Quantity Amount · Cheese Naan 1 ¥500 … · Order amount ¥1,350
+ * An order is printed once per order code, and only when its order time is recent (so opening an old
+ * order from the "Completed" tab does not print it again).
+ */
+class RocketNowReader : AccessibilityService() {
+
+    private var lastSig = ""
+    private var lastAt = 0L
+
+    override fun onAccessibilityEvent(e: AccessibilityEvent?) {
+        val pkg = e?.packageName?.toString() ?: return
+        if (!isRocket(pkg)) return
+        if (!DeliveryLog.rocketOn(this)) return
+        val now = System.currentTimeMillis()
+        if (now - lastAt < 700) return
+        lastAt = now
+        val root = rootInActiveWindow ?: return
+        val lines = ArrayList<String>()
+        collect(root, lines, 0)
+        if (lines.isEmpty()) return
+        val sig = lines.joinToString("|")
+        if (sig == lastSig) return
+        lastSig = sig
+        Prefs.get(this).edit()
+            .putString(DeliveryLog.KEY_ROCKET_DUMP, "[$pkg]\n" + lines.joinToString("\n"))
+            .putString(DeliveryLog.KEY_ROCKET_PKG, pkg).apply()
+        val order = parse(lines) ?: return
+        if (DeliveryLog.rocketDone(this, order.code)) return
+        if (!recent(order.time)) return
+        DeliveryLog.rocketMark(this, order.code)
+        val text = order.ticket()
+        thread {
+            val res = DeliveryLog.printTextAll(this, text)
+            if (res.startsWith("0/") || res.contains("未設定")) DeliveryLog.rocketForget(this, order.code)
+            DeliveryLog.add(this, "Rocket Now #${order.code}: 印刷 ($res)")
+        }
+    }
+
+    override fun onInterrupt() {}
+
+    private fun isRocket(pkg: String): Boolean {
+        val p = pkg.lowercase()
+        return p.contains("rocket") && !p.startsWith("com.sukoon")
+    }
+
+    private fun collect(n: AccessibilityNodeInfo?, out: MutableList<String>, depth: Int) {
+        if (n == null || depth > 40 || out.size > 400) return
+        val t = (n.text ?: n.contentDescription)?.toString()?.trim()
+        if (!t.isNullOrEmpty()) out.add(t.replace("\n", " "))
+        for (i in 0 until n.childCount) collect(n.getChild(i), out, depth + 1)
+    }
+
+    data class Item(val name: String, val qty: String, val amount: String)
+
+    data class Order(val code: String, val time: String, val items: List<Item>, val total: String, val notes: List<String>, val count: String) {
+        fun ticket(): String {
+            val sb = StringBuilder()
+            sb.append("====== Rocket Now ======\n")
+            sb.append("注文番号  #$code\n")
+            if (time.isNotBlank()) sb.append("注文時間  $time\n")
+            if (count.isNotBlank()) sb.append("お客様の注文回数  $count\n")
+            sb.append("------------------------\n")
+            for (it in items) sb.append("${it.qty} x ${it.name}   ${it.amount}\n")
+            sb.append("------------------------\n")
+            if (total.isNotBlank()) sb.append("合計  $total\n")
+            if (notes.isNotEmpty()) { sb.append("\n【備考】\n"); notes.forEach { sb.append(it).append('\n') } }
+            sb.append("\n")
+            return sb.toString()
+        }
+    }
+
+    companion object {
+        private val CODE = Regex("^[0-9A-Z]{5,8}$")
+        private val TIME = Regex("(\\d{1,2}:\\d{2}\\s*(AM|PM|am|pm)?)")
+        private val MONEY = Regex("^[¥￥]\\s?[0-9,]+$")
+        private val QTY = Regex("^[x×]?\\s?\\d{1,3}$")
+
+        /** Pulls the order out of the screen text; null when this screen is not an order detail. */
+        fun parse(lines: List<String>): Order? {
+            val iTotal = lines.indexOfFirst { it.lowercase().startsWith("order amount") || it.contains("注文金額") }
+            if (iTotal < 0) return null
+            val code = lines.firstOrNull { CODE.matches(it) && it.any { c -> c.isLetter() } && it.any { c -> c.isDigit() } }
+                ?: lines.firstNotNullOfOrNull { l -> Regex("#\\s?([0-9A-Z]{5,8})").find(l)?.groupValues?.get(1) }
+                ?: return null
+            val timeLine = lines.indexOfFirst { it.lowercase().contains("order time") || it.contains("注文時間") }
+            var time = ""
+            if (timeLine >= 0) {
+                time = TIME.find(lines[timeLine])?.value
+                    ?: lines.getOrNull(timeLine + 1)?.let { TIME.find(it)?.value } ?: ""
+            }
+            val cntLine = lines.indexOfFirst { it.lowercase().contains("orders placed by the customer") }
+            var count = ""
+            if (cntLine >= 0) count = Regex("(\\d+)\\s*$").find(lines[cntLine])?.groupValues?.get(1)
+                ?: lines.getOrNull(cntLine + 1)?.takeIf { it.trim().all { c -> c.isDigit() } } ?: ""
+            var total = Regex("[¥￥]\\s?[0-9,]+").find(lines[iTotal])?.value ?: ""
+            if (total.isBlank()) total = lines.getOrNull(iTotal + 1)?.takeIf { MONEY.matches(it) } ?: ""
+
+            // Items: after the "Menu / Quantity / Amount" header (or after the time line), before "Order amount".
+            val iHead = lines.indexOfFirst { it.equals("Amount", true) || it.equals("金額", true) }
+            val start = if (iHead in 0 until iTotal) iHead + 1 else maxOf(timeLine, cntLine) + 1
+            val items = ArrayList<Item>()
+            val notes = ArrayList<String>()
+            var i = start
+            val body = lines.subList(minOf(start, iTotal), iTotal)
+            while (i < iTotal) {
+                val l = lines[i]
+                val q = lines.getOrNull(i + 1) ?: ""
+                val a = lines.getOrNull(i + 2) ?: ""
+                if (i + 2 < iTotal + 1 && QTY.matches(q) && MONEY.matches(a)) {
+                    items.add(Item(l, q.filter { it.isDigit() }, a)); i += 3; continue
+                }
+                // "Cheese Naan 1 ¥500" in one line
+                val m = Regex("^(.+?)\\s+[x×]?(\\d{1,3})\\s+([¥￥]\\s?[0-9,]+)$").find(l)
+                if (m != null) { items.add(Item(m.groupValues[1], m.groupValues[2], m.groupValues[3])); i++; continue }
+                i++
+            }
+            // Notes: bracketed text or lines with cutlery/request words anywhere before the total
+            for (l in lines.subList(0, iTotal)) {
+                if (l.startsWith("[") || l.startsWith("【") || l.contains("カトラリー") || l.lowercase().contains("note") && l.length > 5) {
+                    if (!notes.contains(l)) notes.add(l)
+                }
+            }
+            if (items.isEmpty() && body.isEmpty()) return null
+            return Order(code, time, items, total, notes, count)
+        }
+    }
+
+    /** true when "01:13 PM" (or "13:13") is within the last 45 minutes. Unknown time counts as recent. */
+    private fun recent(t: String): Boolean {
+        val m = Regex("(\\d{1,2}):(\\d{2})\\s*(AM|PM|am|pm)?").find(t) ?: return true
+        var h = m.groupValues[1].toInt(); val min = m.groupValues[2].toInt()
+        val ap = m.groupValues[3].uppercase()
+        if (ap == "PM" && h < 12) h += 12
+        if (ap == "AM" && h == 12) h = 0
+        val now = Calendar.getInstance()
+        val nowMin = now.get(Calendar.HOUR_OF_DAY) * 60 + now.get(Calendar.MINUTE)
+        var diff = nowMin - (h * 60 + min)
+        if (diff < -60) diff += 24 * 60
+        return diff in -10..45
+    }
+}

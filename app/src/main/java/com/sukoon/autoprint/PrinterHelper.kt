@@ -1,5 +1,7 @@
 package com.sukoon.autoprint
 
+import android.graphics.Bitmap
+import android.graphics.Color
 import java.io.OutputStream
 import java.net.InetSocketAddress
 import java.net.Socket
@@ -217,6 +219,57 @@ object PrinterHelper {
             out.write(byteArrayOf(0x0A, 0x0A))
 
             if (shiftJis) out.write(KANJI_OFF)
+            out.write(FEED_AND_CUT)
+            out.flush()
+            true
+        } catch (e: Exception) {
+            false
+        } finally {
+            try { out?.close() } catch (_: Exception) {}
+            try { socket?.close() } catch (_: Exception) {}
+        }
+    }
+
+    /**
+     * Prints a picture (a delivery app's ticket drawn by [TicketRenderer]) as ESC/POS raster
+     * graphics (GS v 0), so the layout, Japanese text and logos come out exactly as the app
+     * drew them, on any ESC/POS printer (SII, Epson …). [bmp] should already be the paper's
+     * width in dots (576 = 80mm, 384 = 58mm). Sent in bands so the printer's buffer never overflows.
+     */
+    fun printBitmap(ip: String, port: Int, bmp: Bitmap): Boolean {
+        var socket: Socket? = null
+        var out: OutputStream? = null
+        return try {
+            socket = Socket()
+            socket.connect(InetSocketAddress(ip, port), CONNECT_TIMEOUT_MS)
+            out = socket.getOutputStream()
+            out.write(INIT)
+            val w = bmp.width
+            val bytesPerRow = (w + 7) / 8
+            val px = IntArray(w)
+            var y = 0
+            val band = 128
+            while (y < bmp.height) {
+                val h = minOf(band, bmp.height - y)
+                val data = ByteArray(bytesPerRow * h)
+                for (r in 0 until h) {
+                    bmp.getPixels(px, 0, w, 0, y + r, w, 1)
+                    for (x in 0 until w) {
+                        val c = px[x]
+                        val a = Color.alpha(c)
+                        val lum = if (a < 128) 255 else (Color.red(c) * 299 + Color.green(c) * 587 + Color.blue(c) * 114) / 1000
+                        if (lum < 160) {
+                            val i = r * bytesPerRow + x / 8
+                            data[i] = (data[i].toInt() or (0x80 shr (x % 8))).toByte()
+                        }
+                    }
+                }
+                out.write(byteArrayOf(0x1D, 0x76, 0x30, 0x00,
+                    (bytesPerRow and 0xFF).toByte(), ((bytesPerRow shr 8) and 0xFF).toByte(),
+                    (h and 0xFF).toByte(), ((h shr 8) and 0xFF).toByte()))
+                out.write(data)
+                y += h
+            }
             out.write(FEED_AND_CUT)
             out.flush()
             true
