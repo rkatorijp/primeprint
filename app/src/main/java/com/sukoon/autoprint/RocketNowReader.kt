@@ -22,8 +22,11 @@ class RocketNowReader : AccessibilityService() {
 
     override fun onAccessibilityEvent(e: AccessibilityEvent?) {
         val pkg = e?.packageName?.toString() ?: return
-        if (!isRocket(pkg)) return
-        if (!DeliveryLog.rocketOn(this)) return
+        val rocket = isRocket(pkg)
+        val demae = !rocket && isDemae(pkg)
+        if (!rocket && !demae) return
+        if (rocket && !DeliveryLog.rocketOn(this)) return
+        if (demae && !DeliveryLog.demaeOn(this)) return
         val now = System.currentTimeMillis()
         if (now - lastAt < 700) return
         lastAt = now
@@ -37,15 +40,39 @@ class RocketNowReader : AccessibilityService() {
         Prefs.get(this).edit()
             .putString(DeliveryLog.KEY_ROCKET_DUMP, "[$pkg]\n" + lines.joinToString("\n"))
             .putString(DeliveryLog.KEY_ROCKET_PKG, pkg).apply()
-        val order = parse(lines) ?: return
-        if (DeliveryLog.rocketDone(this, order.code)) return
-        if (!recent(order.time)) return
-        DeliveryLog.rocketMark(this, order.code)
+        val order = (if (rocket) parse(lines) else parseDemae(lines)) ?: return
+        val key = (if (rocket) "R:" else "D:") + order.code
+        if (DeliveryLog.rocketDone(this, key)) return
+        if (rocket && !recent(order.time)) return
+        if (demae && !recentAny(lines)) return
+        DeliveryLog.rocketMark(this, key)
         val text = order.ticket()
+        val label = if (rocket) "Rocket Now" else "出前館"
         thread {
             val res = DeliveryLog.printTextAll(this, text)
-            if (res.startsWith("0/") || res.contains("未設定")) DeliveryLog.rocketForget(this, order.code)
-            DeliveryLog.add(this, "Rocket Now #${order.code}: 印刷 ($res)")
+            if (res.startsWith("0/") || res.contains("未設定")) DeliveryLog.rocketForget(this, key)
+            DeliveryLog.add(this, "$label #${order.code}: 印刷 ($res)")
+        }
+    }
+
+    private fun isDemae(pkg: String): Boolean {
+        val p = pkg.lowercase()
+        return p.contains("demae") && !p.startsWith("com.sukoon")
+    }
+
+    /** 出前館: some time on the screen (order / delivery time) is from 90 min ago to 3 h ahead. */
+    private fun recentAny(lines: List<String>): Boolean {
+        val times = lines.flatMap { l -> Regex("(\\d{1,2}):(\\d{2})").findAll(l).map { it.value }.toList() }
+        if (times.isEmpty()) return true
+        val now = Calendar.getInstance()
+        val nowMin = now.get(Calendar.HOUR_OF_DAY) * 60 + now.get(Calendar.MINUTE)
+        return times.any { t ->
+            val (h, m) = t.split(":").map { it.toInt() }
+            if (h > 23 || m > 59) false else {
+                var d = (h * 60 + m) - nowMin
+                if (d < -12 * 60) d += 24 * 60
+                d in -90..180
+            }
         }
     }
 
@@ -65,9 +92,15 @@ class RocketNowReader : AccessibilityService() {
 
     data class Item(val name: String, val qty: String, val amount: String)
 
-    data class Order(val code: String, val time: String, val items: List<Item>, val total: String, val notes: List<String>, val count: String) {
+    data class Order(val code: String, val time: String, val items: List<Item>, val total: String, val notes: List<String>, val count: String, val raw: List<String> = emptyList(), val title: String = "Rocket Now") {
         fun ticket(): String {
             val sb = StringBuilder()
+            if (raw.isNotEmpty()) {
+                sb.append("======= $title =======\n")
+                raw.forEach { sb.append(it).append('\n') }
+                sb.append("\n")
+                return sb.toString()
+            }
             sb.append("====== Rocket Now ======\n")
             sb.append("注文番号  #$code\n")
             if (time.isNotBlank()) sb.append("注文時間  $time\n")
@@ -87,6 +120,33 @@ class RocketNowReader : AccessibilityService() {
         private val TIME = Regex("(\\d{1,2}:\\d{2}\\s*(AM|PM|am|pm)?)")
         private val MONEY = Regex("^[¥￥]\\s?[0-9,]+$")
         private val QTY = Regex("^[x×]?\\s?\\d{1,3}$")
+
+
+        private val SKIP = setOf("印刷", "再印刷", "受付", "受付する", "キャンセル", "閉じる", "戻る", "詳細", "OK", "調理完了", "準備完了", "配達員を呼ぶ", "電話", "メニュー", "ホーム", "注文", "履歴", "設定")
+
+        /**
+         * 出前館 store app: the order screen layout is not fixed here, so we print what is on the
+         * order screen from the order number down to the total, line by line (buttons left out).
+         * Needs an order-number line (注文番号 / 注文ID / 受付番号 / No.) and a total (合計 / ¥).
+         */
+        fun parseDemae(lines: List<String>): Order? {
+            val iNo = lines.indexOfFirst { l -> listOf("注文番号", "注文ID", "注文No", "受付番号", "オーダー番号").any { l.contains(it) } }
+            if (iNo < 0) return null
+            val codeRe = Regex("([0-9A-Za-z][0-9A-Za-z-]{3,})")
+            val code = codeRe.find(lines[iNo].substringAfter("番号").substringAfter("ID").substringAfter("No"))?.value
+                ?: lines.getOrNull(iNo + 1)?.let { codeRe.find(it)?.value } ?: return null
+            var iEnd = -1
+            for (i in iNo until lines.size) {
+                if (lines[i].contains("合計") || lines[i].contains("お支払い金額") || lines[i].contains("請求金額")) {
+                    iEnd = if (Regex("[¥￥][0-9,]+|[0-9,]+円").containsMatchIn(lines[i])) i else minOf(i + 1, lines.size - 1)
+                    break
+                }
+            }
+            if (iEnd < 0) return null
+            val start = maxOf(0, iNo - 3)
+            val raw = lines.subList(start, iEnd + 1).filter { it !in SKIP && it.length < 120 }.take(80)
+            return Order(code, "", emptyList(), "", emptyList(), "", raw, "出前館")
+        }
 
         /** Pulls the order out of the screen text; null when this screen is not an order detail. */
         fun parse(lines: List<String>): Order? {

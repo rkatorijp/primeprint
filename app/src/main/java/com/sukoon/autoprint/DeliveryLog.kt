@@ -13,12 +13,14 @@ import java.util.Locale
 object DeliveryLog {
     const val KEY_PASSPRNT_ON = "passprnt_on"
     const val KEY_ROCKET_ON = "rocket_on"
+    const val KEY_DEMAE_ON = "demae_read_on"
     private const val KEY_LOG = "delivery_log"
     private const val KEY_ROCKET_DONE = "rocket_done"
     const val KEY_ROCKET_DUMP = "rocket_dump"
     const val KEY_ROCKET_PKG = "rocket_pkg"
 
-    fun passprntOn(c: Context) = Prefs.get(c).getBoolean(KEY_PASSPRNT_ON, true)
+    fun passprntOn(c: Context) = Prefs.get(c).getBoolean(KEY_PASSPRNT_ON, false)
+    fun demaeOn(c: Context) = Prefs.get(c).getBoolean(KEY_DEMAE_ON, true)
     fun rocketOn(c: Context) = Prefs.get(c).getBoolean(KEY_ROCKET_ON, true)
 
     fun add(c: Context, line: String) {

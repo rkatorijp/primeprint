@@ -328,12 +328,14 @@ class MainActivity : AppCompatActivity() {
         val p = Prefs.get(this)
         binding.switchPassprnt.isChecked = DeliveryLog.passprntOn(this)
         binding.switchRocket.isChecked = DeliveryLog.rocketOn(this)
+        binding.switchDemae.isChecked = DeliveryLog.demaeOn(this)
+        binding.switchDemae.setOnCheckedChangeListener { _, on -> p.edit().putBoolean(DeliveryLog.KEY_DEMAE_ON, on).apply() }
         binding.switchPassprnt.setOnCheckedChangeListener { _, on -> p.edit().putBoolean(DeliveryLog.KEY_PASSPRNT_ON, on).apply() }
         binding.switchRocket.setOnCheckedChangeListener { _, on -> p.edit().putBoolean(DeliveryLog.KEY_ROCKET_ON, on).apply() }
         binding.btnA11y.setOnClickListener {
             AlertDialog.Builder(this)
-                .setTitle("Rocket Now 読み取り")
-                .setMessage("次の画面で「インストール済みアプリ」→「Prime Auto Print (Rocket Now 印刷)」をONにしてください。\n\nこのアプリが読むのは Rocket Now アプリの画面だけで、注文の印刷にだけ使います。")
+                .setTitle("画面読み取り（出前館・Rocket Now）")
+                .setMessage("次の画面で「インストール済みアプリ」→「Prime Auto Print (デリバリー注文印刷)」をONにしてください。\n\nこのアプリが読むのは 出前館 と Rocket Now アプリの画面だけで、注文の印刷にだけ使います。")
                 .setPositiveButton("設定を開く") { _, _ ->
                     try { startActivity(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)) } catch (_: Exception) {}
                 }
@@ -341,14 +343,15 @@ class MainActivity : AppCompatActivity() {
         }
         binding.btnRocketDump.setOnClickListener {
             val dump = p.getString(DeliveryLog.KEY_ROCKET_DUMP, "") ?: ""
-            val order = RocketNowReader.parse(dump.split("\n").drop(1))
-            val msg = if (dump.isBlank()) "まだ Rocket Now の画面を読んでいません。読み取りをONにして、Rocket Now で注文を開いてください。"
+            val body = dump.split("\n").drop(1)
+            val order = if (dump.lowercase().startsWith("[") && dump.substringBefore("]").lowercase().contains("demae")) RocketNowReader.parseDemae(body) else RocketNowReader.parse(body)
+            val msg = if (dump.isBlank()) "まだ画面を読んでいません。読み取りをONにして、出前館か Rocket Now で注文を開いてください。"
                 else (order?.let { "▼ 印刷される内容\n" + it.ticket() } ?: "▼ この画面は注文として読めませんでした\n") + "\n▼ 読み取った画面の文字\n" + dump
-            val b = AlertDialog.Builder(this).setTitle("Rocket Now 読み取り結果").setMessage(msg).setNegativeButton("閉じる", null)
+            val b = AlertDialog.Builder(this).setTitle("画面読み取り結果").setMessage(msg).setNegativeButton("閉じる", null)
             if (order != null) b.setPositiveButton("テスト印刷") { _, _ ->
                 CoroutineScope(Dispatchers.IO).launch {
                     val r = DeliveryLog.printTextAll(this@MainActivity, order.ticket())
-                    DeliveryLog.add(this@MainActivity, "Rocket Now #${order.code}: テスト印刷 ($r)")
+                    DeliveryLog.add(this@MainActivity, "${order.title} #${order.code}: テスト印刷 ($r)")
                     withContext(Dispatchers.Main) { toast("印刷: $r"); renderDelivery() }
                 }
             }
@@ -378,7 +381,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun renderDelivery() {
         val other = passprntOwner()
-        val a = if (a11yOn()) "Rocket Now 読み取り: ON ✓" else "Rocket Now 読み取り: OFF（下のボタンでONにしてください）"
+        val a = if (a11yOn()) "画面読み取り: ON ✓" else "画面読み取り: OFF（下のボタンでONにしてください）"
         val pp = if (other != null) "\n⚠ 他のPassPRNTアプリ($other)が入っています。出前館がそちらを使う場合はアンインストールしてください。" else ""
         binding.textA11y.text = a + pp
         val log = DeliveryLog.text(this)
