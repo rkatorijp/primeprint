@@ -250,17 +250,24 @@
             android:text="デリバリーアプリ印刷（出前館・Rocket Now）" />
 
         <Switch
+            android:id="@+id/switchDemae"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:text="出前館の新しい注文を画面から読んで自動印刷" />
+
+        <Switch
             android:id="@+id/switchPassprnt"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="8dp"
-            android:text="出前館（PassPRNT印刷）をこのプリンターで印刷" />
+            android:text="（予備）出前館のPassPRNT印刷を受ける" />
 
         <TextView
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:textSize="12sp"
-            android:text="出前館アプリ → 印刷設定 → 自動印刷 をON。Star社のPassPRNTアプリは入れないでください（入っていると出前館がそちらを使います）。" />
+            android:text="画面読み取りを使う時はOFFのままにしてください（ONにすると二重印刷になります）。" />
 
         <Switch
             android:id="@+id/switchRocket"
@@ -281,14 +288,14 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="4dp"
-            android:text="Rocket Now 読み取りをONにする（ユーザー補助設定）" />
+            android:text="画面読み取りをONにする（ユーザー補助設定）" />
 
         <Button
             android:id="@+id/btnRocketDump"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="4dp"
-            android:text="Rocket Now 読み取り結果を見る・テスト印刷" />
+            android:text="画面読み取り結果を見る・テスト印刷" />
 
         <Button
             android:id="@+id/btnPassprntTest"
