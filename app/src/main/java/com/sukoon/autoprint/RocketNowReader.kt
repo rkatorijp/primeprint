@@ -187,8 +187,11 @@ class RocketNowReader : AccessibilityService() {
                 if (m != null) { items.add(Item(m.groupValues[1], m.groupValues[2], m.groupValues[3])); i++; continue }
                 i++
             }
-            // Notes: bracketed text or lines with cutlery/request words anywhere before the total
-            for (l in lines.subList(0, iTotal)) {
+            // Notes: bracketed text or lines with cutlery/request words in the order detail (from the order time down).
+            // The order list on the left also has "[4 menus] ¥3,120 …" cards; those are not notes.
+            val iNotes = if (timeLine in 0 until iTotal) maxOf(0, timeLine - 2) else 0
+            for (l in lines.subList(iNotes, iTotal)) {
+                if (Regex("^\\[\\d+\\s*(menus?|品|点)\\]", RegexOption.IGNORE_CASE).containsMatchIn(l)) continue
                 if (l.startsWith("[") || l.startsWith("【") || l.contains("カトラリー") || l.lowercase().contains("note") && l.length > 5) {
                     if (!notes.contains(l)) notes.add(l)
                 }
